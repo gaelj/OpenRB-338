@@ -1401,10 +1401,15 @@ is one more entry.
     shows as "NAME (not available)" (for the moment until the next listing switches to Any).
     The list is read when the window opens and when the list opens.
   - **Channel:** 1..16, default 1: the channel of the Standard Mapping.
-  - The text: "Remote control by the Standard MIDI Mapping; its notes follow Options > Program
-    Synth / Select Patterns."
+  - **Controller:** "APC40 mkII (Mixer and Drums pages, LED feedback)", off by default: the
+    dedicated controller of `docs/midi.md` section 6.3. Its ports are left out of the Device
+    choice while it is on.
+  - The text explains the Standard MIDI Mapping and that the APC40 mkII is owned by its
+    controller instead, followed by the APC control summary (Pan = Mixer, Sends = Drums, mixer,
+    drum and transport controls).
   - **In use:** the open inputs' names, comma-separated, or "no input open" (None, or no input
-    listed), or "no MIDI input" (MIDI could not start).
+    listed), or "no MIDI input" (MIDI could not start). With the controller on, a line gives
+    "APC40 mkII controller: connected" or "not connected".
   - A choice applies at once (the inputs open and close) and is saved at once; a save error goes
     to the error box (as every Options change). The warnings of the input (a named input gone, an
     input that cannot be opened) are status-line notifications, never a box.

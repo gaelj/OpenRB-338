@@ -105,6 +105,7 @@ pub mod control;
 pub mod devices;
 pub mod midi;
 pub mod midi_in;
+pub mod midi_out;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod output;
 pub mod recovery;

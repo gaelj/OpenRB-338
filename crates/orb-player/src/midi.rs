@@ -313,6 +313,8 @@ pub enum Action {
     Stop,
     Record(bool),
     Locate(u32),
+    /// Set the tempo in BPM (20..=500). The controller's tempo knob and Tap Tempo use it.
+    Tempo(u32),
     /// A pattern section shows bank 0..=3 (A..D); no command.
     Bank {
         row: u8,
@@ -373,6 +375,8 @@ impl Action {
             Action::Stop => Command::Stop,
             Action::Record(on) => Command::Record(on),
             Action::Locate(t) => Command::Locate(t),
+            // The engine command carries song msg 35's BPM*1000; the action is whole BPM.
+            Action::Tempo(t) => Command::Tempo(t * 1000),
             Action::Bank { .. }
             | Action::Focus(_)
             | Action::Instrument { .. }

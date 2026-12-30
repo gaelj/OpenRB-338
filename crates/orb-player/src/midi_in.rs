@@ -44,6 +44,17 @@ pub enum Device {
     Named(String),
 }
 
+/// Whether a port name is the APC40 mkII the standalone controller owns. The comparison ignores
+/// case and punctuation, since ALSA, CoreMIDI and Windows spell the hardware name differently.
+pub fn is_apc40_mk2(name: &str) -> bool {
+    let n: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    n.contains("apc40mkii") || n.contains("apc40mk2")
+}
+
 /// One input the backend lists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Port {
@@ -154,6 +165,10 @@ pub struct MidiIn {
     last_scan: Option<Instant>,
     wake: Option<Wake>,
     epoch: Instant,
+    /// Leave the APC40 mkII to the dedicated controller instead of the Standard Mapping.
+    exclude_apc40: bool,
+    /// A named input that disappears stays unopened instead of switching to Any.
+    no_fallback: bool,
 }
 
 impl MidiIn {
@@ -173,6 +188,8 @@ impl MidiIn {
             last_scan: None,
             wake,
             epoch: Instant::now(),
+            exclude_apc40: false,
+            no_fallback: false,
         };
         let events = m.scan(Instant::now());
         (m, events)
@@ -211,6 +228,21 @@ impl MidiIn {
     /// Lists the inputs without opening or closing any (the window, while MIDI is off).
     pub fn list(&mut self) -> Result<Vec<Port>, String> {
         self.backend.ports()
+    }
+
+    /// Keeps a named choice unopened when its input is gone, without switching to Any.
+    pub fn set_no_fallback(&mut self, no_fallback: bool) {
+        self.no_fallback = no_fallback;
+    }
+
+    /// Leaves APC40 mkII inputs out of this input (the standalone APC controller owns them).
+    pub fn set_exclude_apc40(&mut self, exclude: bool) -> Vec<Event> {
+        if self.exclude_apc40 == exclude {
+            return Vec::new();
+        }
+        self.exclude_apc40 = exclude;
+        self.failed.clear();
+        self.scan(Instant::now())
     }
 
     /// Changes the choice: the inputs it names are opened at once, the others closed.
@@ -258,6 +290,7 @@ impl MidiIn {
         let listed = |id: &str, ports: &[Port]| ports.iter().any(|p| p.id == id);
         self.failed.retain(|id| listed(id, &self.ports));
         if let Device::Named(name) = &self.device
+            && !self.no_fallback
             && !self.ports.iter().any(|p| p.name == *name)
         {
             let why = format!("MIDI input: {name} is not available; listening to any input");
@@ -265,11 +298,14 @@ impl MidiIn {
             self.failed.clear();
             events.push(Event::Switched(Device::Any, why));
         }
-        // close what is gone or not chosen
+        // close what is gone, excluded or not chosen
         let device = self.device.clone();
         let ports = self.ports.clone();
+        let exclude_apc40 = self.exclude_apc40;
+        let allowed = move |p: &Port| !(exclude_apc40 && is_apc40_mk2(&p.name));
         self.open.retain(|o| {
             listed(&o.port.id, &ports)
+                && allowed(&o.port)
                 && match &device {
                     Device::Any => true,
                     Device::Off => false,
@@ -278,10 +314,14 @@ impl MidiIn {
         });
         // open what is chosen and not open yet
         let wanted: Vec<Port> = match &device {
-            Device::Any => ports,
+            Device::Any => ports.into_iter().filter(&allowed).collect(),
             Device::Off => Vec::new(),
             // the first of that name
-            Device::Named(n) => ports.into_iter().filter(|p| p.name == *n).take(1).collect(),
+            Device::Named(n) => ports
+                .into_iter()
+                .filter(|p| p.name == *n && allowed(p))
+                .take(1)
+                .collect(),
         };
         for p in wanted {
             if self.open.iter().any(|o| o.port.id == p.id) || self.failed.contains(&p.id) {

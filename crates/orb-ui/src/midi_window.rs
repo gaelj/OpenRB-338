@@ -70,7 +70,10 @@ impl App {
     /// warnings go to the status line.
     pub fn start_midi(&mut self, backend: Box<dyn Backend>, wake: Option<Wake>) {
         let choice = self.settings.midi.clone();
-        let (input, events) = MidiIn::new(backend, choice.device.clone(), wake);
+        let (mut input, mut events) = MidiIn::new(backend, choice.device.clone(), wake);
+        if choice.apc40 {
+            events.extend(input.set_exclude_apc40(true));
+        }
         self.midi = Some(MidiInput {
             input,
             mapping: StandardMapping::new(),
@@ -80,6 +83,22 @@ impl App {
             held: None,
         });
         self.midi_events(events);
+    }
+
+    /// Starts the APC40 mkII controller. It stays idle until the saved setting or the MIDI
+    /// window turns it on.
+    pub fn start_apc40(
+        &mut self,
+        input: Box<dyn orb_player::midi_in::Backend>,
+        output: Box<dyn orb_player::midi_out::Backend>,
+        wake: Option<Wake>,
+    ) {
+        let mut apc = crate::apc40::Apc40::new(input, output, wake);
+        let notes = apc.set_enabled(self.settings.midi.apc40);
+        for n in notes {
+            self.notify("apc40", n);
+        }
+        self.apc40 = Some(apc);
     }
 
     /// MIDI could not start (no MIDI system): a warning, and no input.
@@ -178,10 +197,21 @@ impl App {
             self.fail(e);
         }
         let events = match &mut self.midi {
-            Some(m) => m.input.choose(choice.device),
+            Some(m) => {
+                let mut e = m.input.set_exclude_apc40(choice.apc40);
+                e.extend(m.input.choose(choice.device.clone()));
+                e
+            }
+            None => Vec::new(),
+        };
+        let notes = match &mut self.apc40 {
+            Some(apc) => apc.set_enabled(choice.apc40),
             None => Vec::new(),
         };
         self.midi_events(events);
+        for n in notes {
+            self.notify("apc40", n);
+        }
     }
 
     /// Once a frame, before the panel is drawn: lists the inputs again when it is time, takes
@@ -243,9 +273,19 @@ impl App {
             m.mapping.feed(t, p.bytes(), &mut m.actions);
         }
         let actions = std::mem::take(&mut m.actions);
+        let events: Vec<Action> = actions.iter().map(|a| a.event).collect();
+        self.apply_midi_actions(&events, now);
+        if let Some(m) = &mut self.midi {
+            m.actions = actions;
+        }
+    }
+
+    /// Applies mapped actions as the panel's own changes, sends the commands they make, and
+    /// lets the panel show the view changes (banks, focus, instruments, steps).
+    pub(crate) fn apply_midi_actions(&mut self, actions: &[Action], now: f64) {
         let mut commands = Vec::new();
-        for a in &actions {
-            match a.event {
+        for a in actions {
+            match *a {
                 Action::Bank { row, bank } => self.panel.rows[row as usize & 3].bank = bank,
                 Action::Focus(row) => self.panel.focus = row as usize & 3,
                 Action::Instrument { device, index } => self
@@ -273,11 +313,11 @@ impl App {
                 }
                 Action::Flam => self.panel.press("tr909.flam_button", now),
                 Action::Play | Action::Stop | Action::Record(_) | Action::Locate(_) => {
-                    commands.extend(a.event.command());
+                    commands.extend(a.command());
                 }
                 _ => {
                     // a change of the song, as a mouse change of the panel: the song is modified
-                    if let Some(c) = a.event.command() {
+                    if let Some(c) = a.command() {
                         commands.push(c);
                         self.doc.modified = true;
                     }
@@ -288,9 +328,6 @@ impl App {
             && !commands.is_empty()
         {
             link.send(commands);
-        }
-        if let Some(m) = &mut self.midi {
-            m.actions = actions;
         }
     }
 
@@ -355,6 +392,7 @@ impl App {
         let choice = self.settings.midi.clone();
         let ports = &self.midi_ports;
         let running = self.midi.is_some();
+        let apc_connected = self.apc40.as_ref().is_some_and(|a| a.is_connected());
         let open_names: Vec<String> = self.midi.as_ref().map_or(Vec::new(), |m| {
             m.input.open_names().into_iter().map(String::from).collect()
         });
@@ -418,12 +456,49 @@ impl App {
                                 }
                             });
                         ui.end_row();
+                        ui.label("Controller");
+                        let mut apc40 = choice.apc40;
+                        if ui
+                            .checkbox(
+                                &mut apc40,
+                                "APC40 mkII (Mixer and Drums pages, LED feedback)",
+                            )
+                            .changed()
+                        {
+                            chosen = Some(MidiChoice {
+                                apc40,
+                                ..choice.clone()
+                            });
+                        }
+                        ui.end_row();
                     });
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(
                         "Remote control by the Standard MIDI Mapping; its notes follow \
-                         Options > Program Synth / Select Patterns.",
+                         Options > Program Synth / Select Patterns. The APC40 mkII is owned by \
+                         its controller instead and is left out of this input.",
+                    )
+                    .color(INK_DIM),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "APC40 mkII: Pan = Mixer, Sends = Drums. Mixer: faders 1-4 levels, \
+                         5-8 delay sends, master fader; knobs 1-4 pan; activator and track-select \
+                         buttons 1-4. Drums: bottom pads patterns 1-8, scenes 1-4 banks A-D, \
+                         next two pad rows steps 1-16, next row instruments 1-8, top row left four \
+                         instruments 9-12 (the selected one is red); device < > choose 808/909. \
+                         Play/Stop/Record, Nudge, the Tempo knob and Tap Tempo always work; device \
+                         knobs edit the selected section or drum instrument.",
+                    )
+                    .color(INK_DIM),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Drum instrument order: 808 = AC BD SD LT MT HT RS CP CB CY OH CH; \
+                         909 = AC BD SD LT MT HT RS CP CH OH CC RC.",
                     )
                     .color(INK_DIM),
                 );
@@ -439,6 +514,13 @@ impl App {
                     open_names.join(", ")
                 };
                 ui.label(text);
+                if choice.apc40 {
+                    ui.label(if apc_connected {
+                        "APC40 mkII controller: connected"
+                    } else {
+                        "APC40 mkII controller: not connected"
+                    });
+                }
             });
         if !open {
             self.midi_open = false;

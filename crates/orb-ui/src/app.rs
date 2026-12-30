@@ -232,6 +232,8 @@ pub struct App {
     /// web page) and the Options > MIDI Input window: open, the number of its opens (its id)
     /// and the inputs it lists.
     pub midi: Option<crate::midi_window::MidiInput>,
+    /// The APC40 mkII controller, when the standalone app started MIDI on native targets.
+    pub apc40: Option<crate::apc40::Apc40>,
     pub(crate) midi_open: bool,
     pub(crate) midi_serial: u32,
     pub(crate) midi_ports: Vec<orb_player::midi_in::Port>,
@@ -373,6 +375,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             audio_ui: Default::default(),
             midi: None,
+            apc40: None,
             midi_open: false,
             midi_serial: 0,
             midi_ports: Vec::new(),
@@ -1762,6 +1765,7 @@ impl App {
         // the MIDI input's messages (task-373), before the panel is drawn (its LED)
         let t = ui.input(|i| i.time);
         self.midi_frame(ui.ctx(), t);
+        self.apc40_frame(ui.ctx(), t);
         // The theme is always dark (task-127): the colors of the windows assume it. Set on
         // every frame, so a system theme that changes at run time cannot switch it back.
         if ui.ctx().options(|o| o.theme_preference) != egui::ThemePreference::Dark {

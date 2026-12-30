@@ -16,8 +16,8 @@
 //! points, an integer, absent until the user changes it),
 //! the keys of the audio output (`audio_driver`, `audio_device`, `audio_device_name`,
 //! `audio_sample_rate`, `audio_buffer_size`: [`AudioChoice`], Options > Audio Output, task-191),
-//! the keys of the MIDI input (`midi_input`, `midi_input_device`, `midi_channel`:
-//! [`MidiChoice`], Options > MIDI Input, task-373), the table
+//! the keys of the MIDI input (`midi_input`, `midi_input_device`, `midi_channel`,
+//! `midi_apc40`: [`MidiChoice`], Options > MIDI Input, task-373), the table
 //! `preferred_mods` (an INFO name to the file name preferred among mods that share it,
 //! task-151) and the tables `randomizer_303_1` and `randomizer_303_2` (the 303 pattern editors'
 //! randomizer panels, task-379: `mode` `"random"` or `"alter"`, `notes` the highlighted note
@@ -160,6 +160,8 @@ pub struct MidiChoice {
     pub device: orb_player::midi_in::Device,
     /// The Standard Mapping's channel, 1..=16 (the original's preferences: channel 1).
     pub channel: u8,
+    /// Whether the APC40 mkII controller owns its ports and LEDs.
+    pub apc40: bool,
 }
 
 impl Default for MidiChoice {
@@ -167,6 +169,7 @@ impl Default for MidiChoice {
         MidiChoice {
             device: orb_player::midi_in::Device::Any,
             channel: 1,
+            apc40: false,
         }
     }
 }
@@ -487,6 +490,7 @@ struct Stored<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     midi_input_device: Option<&'a str>,
     midi_channel: u8,
+    midi_apc40: bool,
     // tables, so last
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     preferred_mods: BTreeMap<&'a str, &'a str>,
@@ -835,7 +839,15 @@ impl Settings {
                 _ => Device::Any,
             };
             let channel = number("midi_channel", &(1..=16)).map_or(1, |c| c as u8);
-            s.midi = MidiChoice { device, channel };
+            let apc40 = table
+                .get("midi_apc40")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            s.midi = MidiChoice {
+                device,
+                channel,
+                apc40,
+            };
         }
         if let Some(t) = table
             .get("theme")
@@ -1189,6 +1201,7 @@ impl Settings {
                 _ => None,
             },
             midi_channel: m.midi.channel,
+            midi_apc40: m.midi.apc40,
             preferred_mods: m
                 .preferred_mods
                 .iter()

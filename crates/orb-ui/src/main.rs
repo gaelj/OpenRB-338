@@ -348,13 +348,20 @@ fn main() -> eframe::Result {
             if let Some(n) = start_notes.pop() {
                 app.status = Some(n);
             }
-            // the MIDI input with the saved choice (task-373); a message wakes the window
+            // the MIDI input with the saved choice (task-373) and the APC40 mkII controller; a
+            // message wakes the window
+            let ctx = cc.egui_ctx.clone();
+            let wake: orb_player::midi_in::Wake = Arc::new(move || ctx.request_repaint());
             match orb_player::midi_in::midir_backend::Midir::new() {
-                Ok(b) => {
-                    let ctx = cc.egui_ctx.clone();
-                    app.start_midi(Box::new(b), Some(Arc::new(move || ctx.request_repaint())));
-                }
+                Ok(b) => app.start_midi(Box::new(b), Some(wake.clone())),
                 Err(e) => app.midi_unavailable(&e),
+            }
+            match (
+                orb_player::midi_in::midir_backend::Midir::new(),
+                orb_player::midi_out::midir_backend::Midir::new(),
+            ) {
+                (Ok(i), Ok(o)) => app.start_apc40(Box::new(i), Box::new(o), Some(wake)),
+                (Err(e), _) | (_, Err(e)) => app.notify("apc40", format!("APC40 mkII: {e}")),
             }
             // the song (or the new empty song) and its mod's startup sound; nothing in the demo,
             // which has no player

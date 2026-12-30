@@ -15,22 +15,26 @@ fn the_midi_choice_round_trips_through_toml() {
         s.midi,
         MidiChoice {
             device: Device::Any,
-            channel: 1
+            channel: 1,
+            apc40: false,
         }
     );
     s.save().unwrap();
     let t: toml::Table = fs::read_to_string(&file).unwrap().parse().unwrap();
     assert_eq!(t["midi_input"].as_str(), Some("any"));
     assert_eq!(t["midi_channel"].as_integer(), Some(1));
+    assert_eq!(t["midi_apc40"].as_bool(), Some(false));
     assert!(!t.contains_key("midi_input_device"));
     for chosen in [
         MidiChoice {
             device: Device::Named("IAC Driver \"Bus 1\"".into()),
             channel: 16,
+            apc40: false,
         },
         MidiChoice {
             device: Device::Off,
             channel: 5,
+            apc40: true,
         },
     ] {
         s.set_midi(chosen.clone());
@@ -61,6 +65,7 @@ fn a_bad_midi_value_is_skipped() {
             MidiChoice {
                 device: Device::Named("Keys".into()),
                 channel: 10,
+                apc40: false,
             },
         ),
         (

@@ -185,6 +185,7 @@ fn a_port_drives_the_standard_mapping_on_the_chosen_channel() {
     h.app.midi_choose(MidiChoice {
         device: Device::Any,
         channel: 2,
+        apc40: false,
     });
     assert_eq!(h.saved().channel, 2);
     h.play("Keys", &[&[0xB1, 25, 10]]);
@@ -233,6 +234,7 @@ fn the_device_choice_is_saved_and_restored() {
     h.app.midi_choose(MidiChoice {
         device: Device::Named("Pads".into()),
         channel: 1,
+        apc40: false,
     });
     assert_eq!(h.saved().device, Device::Named("Pads".into()));
     assert!(!h.fake.play("Keys", &[&[0xB0, 25, 1]]), "Keys is closed");
@@ -242,6 +244,7 @@ fn the_device_choice_is_saved_and_restored() {
     h.app.midi_choose(MidiChoice {
         device: Device::Off,
         channel: 1,
+        apc40: false,
     });
     assert_eq!(h.saved().device, Device::Off);
     assert!(!h.fake.play("Pads", &[&[0xB0, 25, 1]]));
@@ -528,6 +531,7 @@ fn midi_held_buttons_are_released_after_focus_mode_and_channel_changes() {
     h.app.midi_choose(MidiChoice {
         device: Device::Any,
         channel: 2,
+        apc40: false,
     });
     h.frame();
     assert!(h.app.panel.midi_held.is_empty());

@@ -207,3 +207,40 @@ fn the_led_is_lit_for_300_ms() {
     assert!(led_lit(Some(t), t + ms(299)));
     assert!(!led_lit(Some(t), t + ms(300)));
 }
+
+#[test]
+fn the_apc40_mkii_can_be_left_out_of_the_standard_input() {
+    let fake = Fake::default();
+    fake.set_ports(&["Keys", "APC40 mkII"]);
+    let (mut m, _) = MidiIn::new(Box::new(fake.clone()), Device::Off, None);
+    assert!(m.set_exclude_apc40(true).is_empty());
+    assert!(m.choose(Device::Any).is_empty());
+    assert_eq!(m.open_names(), ["Keys"]);
+    // Its port is listed but never opened while the controller owns it.
+    assert!(!fake.send("APC40 mkII", &[0x90, 0, 127]));
+    assert!(fake.send("Keys", &[0x90, 60, 100]));
+    assert!(m.set_exclude_apc40(false).is_empty());
+    assert_eq!(m.open_names(), ["Keys", "APC40 mkII"]);
+    // The spelling may include the system's own prefix and punctuation.
+    fake.set_ports(&["APC 40 MK2:APC40 mkII MIDI 1"]);
+    assert!(m.set_exclude_apc40(true).is_empty());
+    assert!(m.open_names().is_empty());
+}
+
+#[test]
+fn a_controller_named_input_does_not_fall_back_to_any() {
+    let fake = Fake::default();
+    fake.set_ports(&["Keys", "APC40 mkII"]);
+    let (mut m, _) = MidiIn::new(
+        Box::new(fake.clone()),
+        Device::Named("APC40 mkII".into()),
+        None,
+    );
+    m.set_no_fallback(true);
+    assert_eq!(m.open_names(), ["APC40 mkII"]);
+    fake.set_ports(&["Keys"]);
+    let ev = m.scan(Instant::now());
+    assert!(ev.is_empty());
+    assert!(m.open_names().is_empty());
+    assert_eq!(m.device(), &Device::Named("APC40 mkII".into()));
+}
