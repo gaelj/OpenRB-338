@@ -561,7 +561,8 @@ change, including one made with the mouse, reaches the hardware. The APC cannot 
 non-motorized faders or absolute knobs; faders have no LEDs, while the knob rings show the
 stored values.
 
-- **Pages.** Pan (note 87) selects Mixer and Sends (88) Drums; each button's LED shows the page.
+- **Pages.** Pan (note 87) selects Mixer, Sends (88) Drums and User (89) the TB-303 pattern
+  editor; each button's LED shows the page.
 - **Transport** is always active: Play (91), Stop (92; Stop All, 81, also stops), Record (93),
   Nudge -/+ (100/101), the relative Tempo knob (CC 13) and Tap Tempo (note 99, two presses
   0.2..2 s apart set the tempo to their interval).
@@ -588,6 +589,13 @@ stored values.
   eleven blue. Off steps and unused pads are dark. The device knobs edit that instrument's
   parameters with ring feedback. Scene, pad and knob states follow mouse edits and pattern
   playback.
+- **TB-303 editor on User.** Track Select 1 and 2 focus the two 303s. The bottom pad row and
+  scene buttons keep selecting patterns and banks of the focused 303. The next two pad rows
+  select edit step 1-16. The top two rows are the thirteen pitch keys C..C, then Accent, Slide
+  and Note/Pause. Device < (58) and Device > (59) are octave down and up on this page, and the
+  device knobs edit the focused 303's parameters. LEDs show the edit step yellow, other steps
+  with a note green and rests dark; the current note key yellow among blue keys; Accent and
+  Slide green when on; Note/Pause red on a rest and green on a sounding step.
 
 The VST3 plugin and the web page have no controller: their MIDI comes from the host and neither
 has this MIDI input.

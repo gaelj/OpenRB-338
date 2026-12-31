@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use orb_engine::song::Device;
 use orb_player::Snapshot;
-use orb_player::midi::{Action, control_change};
+use orb_player::midi::{Action, SynthButton, control_change};
 use orb_player::midi_in::{self, Backend as InBackend, Device as InDevice, MidiIn, Packet, Wake};
 use orb_player::midi_out::{Backend as OutBackend, Connection as OutConnection};
 
@@ -42,6 +42,7 @@ pub enum Page {
     #[default]
     Mixer,
     Drums,
+    User,
 }
 
 /// The selected drum machine.
@@ -246,11 +247,16 @@ impl Controller {
     /// The section whose patterns the bottom pad row and scene buttons select: on Mixer the
     /// focused section, on Drums the selected drum machine.
     fn pattern_target(&self, panel: &Panel) -> (Device, usize) {
-        if self.page == Page::Drums {
-            (self.drum.device(), self.drum.panel_row())
-        } else {
-            let row = panel.focus & 3;
-            (section_device(row), row)
+        match self.page {
+            Page::Drums => (self.drum.device(), self.drum.panel_row()),
+            Page::User => {
+                let row = panel.focus.min(1);
+                (section_device(row), row)
+            }
+            Page::Mixer => {
+                let row = panel.focus & 3;
+                (section_device(row), row)
+            }
         }
     }
 
@@ -292,6 +298,8 @@ impl Controller {
         match note {
             0..=39 if ch == 0 => self.pad(note, panel),
             48..=52 if ch < 8 => self.track_button(ch, note, panel, snapshot),
+            58 if ch == 0 && self.page == Page::User => synth_tap(panel, SynthButton::Down),
+            59 if ch == 0 && self.page == Page::User => synth_tap(panel, SynthButton::Up),
             58 if ch == 0 => {
                 self.drum = Drum::Tr808;
                 vec![Action::Focus(2)]
@@ -315,6 +323,14 @@ impl Controller {
             88 if ch == 0 => {
                 self.page = Page::Drums;
                 Vec::new()
+            }
+            89 if ch == 0 => {
+                self.page = Page::User;
+                if panel.focus > 1 {
+                    vec![Action::Focus(0)]
+                } else {
+                    Vec::new()
+                }
             }
             91 if ch == 0 => vec![Action::Play],
             93 if ch == 0 && panel.transport.song_mode => {
@@ -358,7 +374,8 @@ impl Controller {
                 value: u8::from(snapshot.mixer.channels[track as usize].enabled == 0),
             }],
             (_, 51) if track < 4 => {
-                if self.page == Page::Drums && track < 2 {
+                if (self.page == Page::Drums && track < 2) || (self.page == Page::User && track > 1)
+                {
                     return Vec::new();
                 }
                 if track == 2 {
@@ -384,6 +401,25 @@ impl Controller {
                 ctrl: 1,
                 value: bank * 8 + col,
             }];
+        }
+        if self.page == Page::User {
+            return match row {
+                1 | 2 => vec![Action::SynthStep {
+                    synth: panel.focus.min(1) as u8,
+                    step: note - 8,
+                }],
+                3 | 4 => {
+                    let button = match note - 24 {
+                        0..=12 => SynthButton::Key(note - 24),
+                        13 => SynthButton::Accent,
+                        14 => SynthButton::Slide,
+                        15 => SynthButton::NotePause,
+                        _ => return Vec::new(),
+                    };
+                    synth_tap(panel, button)
+                }
+                _ => Vec::new(),
+            };
         }
         if self.page != Page::Drums {
             return Vec::new();
@@ -511,15 +547,18 @@ impl Controller {
         let mut pads = [0u8; 40];
         let mut buttons = [false; 46]; // notes 58..=103
 
-        // Page selectors: Pan (87) is Mixer, Sends (88) is Drums.
+        // Page selectors: Pan (87) is Mixer, Sends (88) is Drums, User (89) is 303.
         buttons[(87 - 58) as usize] = self.page == Page::Mixer;
         buttons[(88 - 58) as usize] = self.page == Page::Drums;
+        buttons[(89 - 58) as usize] = self.page == Page::User;
         // Transport.
         buttons[(91 - 58) as usize] = snapshot.playing;
         buttons[(93 - 58) as usize] = snapshot.recording;
-        // Drum machine selection.
-        buttons[(58 - 58) as usize] = self.drum == Drum::Tr808;
-        buttons[(59 - 58) as usize] = self.drum == Drum::Tr909;
+        // Drum machine selection; on the 303 page Device < > are octave down/up.
+        if self.page != Page::User {
+            buttons[(58 - 58) as usize] = self.drum == Drum::Tr808;
+            buttons[(59 - 58) as usize] = self.drum == Drum::Tr909;
+        }
 
         // Track strips: notes 48..=52 on channel = track - 1.
         for track in 0..8u8 {
@@ -594,6 +633,31 @@ impl Controller {
             for i in 0..12usize {
                 pads[24 + i] = if i == selected { PAD_YELLOW } else { PAD_BLUE };
             }
+        } else if self.page == Page::User {
+            let synth = panel.focus.min(1);
+            let src = &panel.synth[synth];
+            let step = src.edit.min(15) as usize;
+            for i in 0..16usize {
+                let s = &src.patterns[pattern.min(31)][i];
+                pads[8 + i] = if i == step {
+                    PAD_YELLOW
+                } else if !s.rest {
+                    PAD_GREEN
+                } else {
+                    PAD_OFF
+                };
+            }
+            let current = &src.patterns[pattern.min(31)][step];
+            for key in 0..13usize {
+                pads[24 + key] = if !current.rest && current.note as usize == key {
+                    PAD_YELLOW
+                } else {
+                    PAD_BLUE
+                };
+            }
+            pads[37] = if current.accent { PAD_GREEN } else { PAD_OFF };
+            pads[38] = if current.slide { PAD_GREEN } else { PAD_OFF };
+            pads[39] = if current.rest { PAD_RED } else { PAD_GREEN };
         }
 
         for (i, &color) in pads.iter().enumerate() {
@@ -645,6 +709,22 @@ impl Controller {
 
 fn cc_action(cc: u8, value: u8) -> Vec<Action> {
     control_change(cc, value).into_iter().collect()
+}
+
+fn synth_tap(panel: &Panel, button: SynthButton) -> Vec<Action> {
+    let synth = panel.focus.min(1) as u8;
+    vec![
+        Action::Synth {
+            synth,
+            button,
+            pressed: true,
+        },
+        Action::Synth {
+            synth,
+            button,
+            pressed: false,
+        },
+    ]
 }
 
 fn toggle_effect(panel: &Panel, id: &str, device: Device) -> Vec<Action> {
@@ -1190,6 +1270,103 @@ mod tests {
                 ctrl: 1,
                 value: 4
             }]
+        );
+    }
+
+    #[test]
+    fn user_page_edits_the_focused_303_pattern() {
+        let mut c = Controller::default();
+        let mut panel = Panel::new();
+        let snap = Snapshot::default();
+        panel.focus = 3;
+        assert_eq!(
+            c.handle(&note_on(0, 89), &panel, &snap),
+            vec![Action::Focus(0)]
+        );
+        assert_eq!(c.page(), Page::User);
+        panel.focus = 0;
+
+        // Middle rows select the edit step; the top rows are keys and flags.
+        assert_eq!(
+            c.handle(&note_on(0, 11), &panel, &snap),
+            vec![Action::SynthStep { synth: 0, step: 3 }]
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 31), &panel, &snap),
+            vec![
+                Action::Synth {
+                    synth: 0,
+                    button: SynthButton::Key(7),
+                    pressed: true
+                },
+                Action::Synth {
+                    synth: 0,
+                    button: SynthButton::Key(7),
+                    pressed: false
+                },
+            ]
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 37), &panel, &snap)[0],
+            Action::Synth {
+                synth: 0,
+                button: SynthButton::Accent,
+                pressed: true
+            }
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 38), &panel, &snap)[0],
+            Action::Synth {
+                synth: 0,
+                button: SynthButton::Slide,
+                pressed: true
+            }
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 39), &panel, &snap)[0],
+            Action::Synth {
+                synth: 0,
+                button: SynthButton::NotePause,
+                pressed: true
+            }
+        );
+        // Device < > are octave down/up on this page.
+        assert_eq!(
+            c.handle(&note_on(0, 58), &panel, &snap)[0],
+            Action::Synth {
+                synth: 0,
+                button: SynthButton::Down,
+                pressed: true
+            }
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 59), &panel, &snap)[0],
+            Action::Synth {
+                synth: 0,
+                button: SynthButton::Up,
+                pressed: true
+            }
+        );
+        // Track Select 1/2 picks the 303; 3/4 are ignored here.
+        assert_eq!(
+            c.handle(&note_on(1, 51), &panel, &snap),
+            vec![Action::Focus(1)]
+        );
+        panel.focus = 1;
+        assert!(c.handle(&note_on(2, 51), &panel, &snap).is_empty());
+        // Patterns and banks follow the focused 303.
+        panel.rows[1].bank = 1;
+        assert_eq!(
+            c.handle(&note_on(0, 3), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Tb303_2,
+                ctrl: 1,
+                value: 11
+            }]
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 84), &panel, &snap),
+            vec![Action::Bank { row: 1, bank: 2 }]
         );
     }
 

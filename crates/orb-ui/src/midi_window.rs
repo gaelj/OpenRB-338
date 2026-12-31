@@ -307,6 +307,9 @@ impl App {
                     let id = format!("tb303_{}.{}", synth.min(1) + 1, button.name());
                     self.panel.midi_button(&id, pressed, now);
                 }
+                Action::SynthStep { synth, step } => {
+                    self.panel.synth[synth.min(1) as usize].edit = step.min(15);
+                }
                 Action::DrumStep { device, step } => {
                     let is808 = device == orb_engine::song::Device::Tr808;
                     self.panel.toggle_drum_step(is808, step as usize);
@@ -484,22 +487,25 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "APC40 mkII: Pan = Mixer, Sends = Drums. On both pages faders 1-4 are \
-                         section levels and master is master; bottom pads patterns 1-8 and scenes \
-                         1-4 banks A-D (focused section on Mixer, selected drum on Drums). Mixer: \
-                         knobs 1-4 pan; activator and track-select buttons 1-4. Drums: next two pad \
-                         rows steps 1-16, next row instruments 1-8, top row left four instruments \
-                         9-12; device < > choose 808/909. Pad colors: selected pattern yellow, \
-                         others cyan; active steps green, playing step red; selected instrument \
-                         yellow, others blue. Play/Stop/Record, Nudge, Tempo and Tap Tempo always \
-                         work; device knobs edit the selected section or drum instrument.",
+                        "APC40 mkII: Pan = Mixer, Sends = Drums, User = 303 editor. On every page \
+                         faders 1-4 are section levels and master is master; bottom pads patterns \
+                         1-8 and scenes 1-4 banks A-D follow the focused section, drum or 303. \
+                         Mixer: knobs 1-4 pan; activator and track-select buttons 1-4. Drums: next \
+                         two pad rows steps 1-16, next row instruments 1-8, top row left four \
+                         instruments 9-12; device < > choose 808/909. Pad colors: selected pattern \
+                         yellow, others cyan; active steps green, playing step red; selected \
+                         instrument yellow, others blue. 303 (User): track select 1/2 picks 303-1 \
+                         or 303-2; middle pad rows select edit step 1-16; top rows are pitch keys \
+                         C..C, Accent, Slide, Note/Pause; device < > are octave down/up. Play/Stop/\
+                         Record, Nudge, Tempo and Tap Tempo always work; device knobs edit the \
+                         selected section, drum instrument or 303.",
                     )
                     .color(INK_DIM),
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Effects, strips 5-8, on both pages: fader = Delay feedback, Delay pan, \
+                        "Effects, strips 5-8, on every page: fader = Delay feedback, Delay pan, \
                          PCF frequency, PCF amount; knob = Delay steps, PCF pattern, PCF Q, PCF \
                          decay; activator 5 = Delay on/off, solo 5 = Delay triplet, activator 7 = \
                          PCF on/off, solo 7 = PCF mode.",

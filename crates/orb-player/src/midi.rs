@@ -337,6 +337,11 @@ pub enum Action {
         button: SynthButton,
         pressed: bool,
     },
+    /// Select the edit step 0..=15 of 303 `synth` (0 or 1) without editing it.
+    SynthStep {
+        synth: u8,
+        step: u8,
+    },
     /// Program Synth: the 808's or the 909's step 0..=15 of the selected instrument in the shown
     /// pattern toggles: off becomes 1, any other value 0; no command (the panel edits it).
     DrumStep {
@@ -382,6 +387,7 @@ impl Action {
             | Action::Instrument { .. }
             | Action::KeyMode(_)
             | Action::Synth { .. }
+            | Action::SynthStep { .. }
             | Action::DrumStep { .. }
             | Action::Flam => {
                 return None;
