@@ -548,7 +548,10 @@ APC messages cannot trigger random Standard Mapping controls.
 The controller puts the APC in Alternate Ableton Live mode with its documented SysEx
 (`F0 47 7F 29 60 00 04 42 01 00 00 F7`): all buttons are momentary and the host controls all
 LEDs. It does this on every connection because the hardware returns to Generic mode at power-up.
-A disconnected controller is looked for every 500 ms.
+Messages arriving in the first 750 ms after the mode change are ignored: the APC dumps its
+current fader and knob positions then, and applying that dump would set unrelated parameters
+(such as every delay send) to the faders' physical positions. A disconnected controller is
+looked for every 500 ms.
 
 The code is `crates/orb-ui/src/apc40.rs` (protocol, pages, actions and LEDs) and
 `crates/orb-player/src/midi_out.rs` (MIDI output). Controls produce the same actions and player
@@ -562,20 +565,29 @@ stored values.
 - **Transport** is always active: Play (91), Stop (92; Stop All, 81, also stops), Record (93),
   Nudge -/+ (100/101), the relative Tempo knob (CC 13) and Tap Tempo (note 99, two presses
   0.2..2 s apart set the tempo to their interval).
-- **Mixer.** Track faders 1-4 set the four section levels, faders 5-8 their delay sends, and
-  the master fader the master level. Track knobs 1-4 set pan with ring feedback. Activator
-  buttons 1-4 toggle sections on/off, and Track Select buttons 1-4 choose the focused section.
-  The eight device knobs edit the focused section's parameters (for a drum machine, those of
-  its selected instrument) and their rings show the panel values.
-- **Drums.** Device < (58) and Device > (59) select the TR-808 and TR-909; Track Select 1-4
-  also focuses a section. Scene buttons 1-4 choose banks A-D. The bottom pad row selects
-  patterns 1-8 in that bank. The next two rows are steps 1-16 of the selected instrument, lit
+- **Faders and patterns on both pages.** Track faders 1-4 always set the four section levels
+  and the master fader the master level. The bottom pad row always selects patterns 1-8 and
+  scene buttons 1-4 choose banks A-D. On Mixer these belong to the focused section; on Drums
+  they belong to the selected drum machine.
+- **Effects on strips 5-8, on both pages.** Faders 5-8 set Delay feedback and pan, then PCF
+  frequency and amount. Track knobs 5-8 set Delay steps, then PCF pattern, Q and decay, with
+  ring feedback. Activator 5 toggles Delay, Solo 5 toggles Delay Triplet, Activator 7 toggles
+  PCF, and Solo 7 toggles the PCF mode; their LEDs show the states. The fader positions are
+  still only read after the connection settling time.
+- **Mixer.** Track knobs 1-4 set pan with ring feedback. Activator buttons 1-4 toggle sections
+  on/off, and Track Select buttons 1-4 choose the focused section. The eight device knobs edit
+  the focused section's parameters (for a drum machine, those of its selected instrument) and
+  their rings show the panel values.
+- **Drums.** Device < (58) and Device > (59) select the TR-808 and TR-909; Track Select 808 and
+  909 also select them. The next two pad rows are steps 1-16 of the selected instrument, lit
   from the panel state. The next row selects instruments 1-8 and the top row's left four pads
   select instruments 9-12 (the top row's right four pads are unused). The instrument order is
-  808: AC BD SD LT MT HT RS CP CB CY OH CH; 909: AC BD SD LT MT HT RS CP CH OH CC RC. The
-  selected instrument is red, the others green. The device knobs edit that instrument's
+  808: AC BD SD LT MT HT RS CP CB CY OH CH; 909: AC BD SD LT MT HT RS CP CH OH CC RC. Pad
+  colors carry the state: the selected pattern is yellow and the other seven cyan; active
+  steps are green and the playing step red; the selected instrument is yellow and the other
+  eleven blue. Off steps and unused pads are dark. The device knobs edit that instrument's
   parameters with ring feedback. Scene, pad and knob states follow mouse edits and pattern
-  playback; the playing step is red.
+  playback.
 
 The VST3 plugin and the web page have no controller: their MIDI comes from the host and neither
 has this MIDI input.

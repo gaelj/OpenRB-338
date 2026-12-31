@@ -484,13 +484,25 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "APC40 mkII: Pan = Mixer, Sends = Drums. Mixer: faders 1-4 levels, \
-                         5-8 delay sends, master fader; knobs 1-4 pan; activator and track-select \
-                         buttons 1-4. Drums: bottom pads patterns 1-8, scenes 1-4 banks A-D, \
-                         next two pad rows steps 1-16, next row instruments 1-8, top row left four \
-                         instruments 9-12 (the selected one is red); device < > choose 808/909. \
-                         Play/Stop/Record, Nudge, the Tempo knob and Tap Tempo always work; device \
-                         knobs edit the selected section or drum instrument.",
+                        "APC40 mkII: Pan = Mixer, Sends = Drums. On both pages faders 1-4 are \
+                         section levels and master is master; bottom pads patterns 1-8 and scenes \
+                         1-4 banks A-D (focused section on Mixer, selected drum on Drums). Mixer: \
+                         knobs 1-4 pan; activator and track-select buttons 1-4. Drums: next two pad \
+                         rows steps 1-16, next row instruments 1-8, top row left four instruments \
+                         9-12; device < > choose 808/909. Pad colors: selected pattern yellow, \
+                         others cyan; active steps green, playing step red; selected instrument \
+                         yellow, others blue. Play/Stop/Record, Nudge, Tempo and Tap Tempo always \
+                         work; device knobs edit the selected section or drum instrument.",
+                    )
+                    .color(INK_DIM),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Effects, strips 5-8, on both pages: fader = Delay feedback, Delay pan, \
+                         PCF frequency, PCF amount; knob = Delay steps, PCF pattern, PCF Q, PCF \
+                         decay; activator 5 = Delay on/off, solo 5 = Delay triplet, activator 7 = \
+                         PCF on/off, solo 7 = PCF mode.",
                     )
                     .color(INK_DIM),
                 );

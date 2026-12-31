@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use orb_engine::song::Device;
 use orb_player::Snapshot;
-use orb_player::midi::Action;
+use orb_player::midi::{Action, control_change};
 use orb_player::midi_in::{self, Backend as InBackend, Device as InDevice, MidiIn, Packet, Wake};
 use orb_player::midi_out::{Backend as OutBackend, Connection as OutConnection};
 
@@ -20,6 +20,16 @@ use crate::model::{BAR, MAX_POS, Panel};
 pub const SCAN: Duration = Duration::from_millis(500);
 /// How often the LEDs are compared with the app state while connected.
 const LED_REFRESH: Duration = Duration::from_millis(100);
+/// Ignore the controller's initial fader/knob dump after the mode change.
+const CONNECT_SETTLE: Duration = Duration::from_millis(750);
+
+/// APC40 mkII pad palette entries used by the controller.
+const PAD_OFF: u8 = 0;
+const PAD_RED: u8 = 5;
+const PAD_YELLOW: u8 = 13;
+const PAD_GREEN: u8 = 21;
+const PAD_CYAN: u8 = 37;
+const PAD_BLUE: u8 = 45;
 
 /// Puts the APC40 mkII in Alternate Ableton Live mode (all buttons momentary, all LEDs ours).
 pub const MODE_SYSEX: [u8; 12] = [
@@ -233,6 +243,17 @@ impl Controller {
         self.drum
     }
 
+    /// The section whose patterns the bottom pad row and scene buttons select: on Mixer the
+    /// focused section, on Drums the selected drum machine.
+    fn pattern_target(&self, panel: &Panel) -> (Device, usize) {
+        if self.page == Page::Drums {
+            (self.drum.device(), self.drum.panel_row())
+        } else {
+            let row = panel.focus & 3;
+            (section_device(row), row)
+        }
+    }
+
     /// One incoming MIDI message, as the actions it makes.
     pub fn handle(&mut self, msg: &[u8], panel: &Panel, snapshot: &Snapshot) -> Vec<Action> {
         self.handle_at(msg, panel, snapshot, Instant::now())
@@ -270,7 +291,7 @@ impl Controller {
     ) -> Vec<Action> {
         match note {
             0..=39 if ch == 0 => self.pad(note, panel),
-            48..=52 if ch < 8 => self.track_button(ch, note, snapshot),
+            48..=52 if ch < 8 => self.track_button(ch, note, panel, snapshot),
             58 if ch == 0 => {
                 self.drum = Drum::Tr808;
                 vec![Action::Focus(2)]
@@ -280,9 +301,10 @@ impl Controller {
                 vec![Action::Focus(3)]
             }
             81 | 92 if ch == 0 => stop_actions(panel),
-            82..=85 if ch == 0 && self.page == Page::Drums => {
+            82..=85 if ch == 0 => {
+                let (_, row) = self.pattern_target(panel);
                 vec![Action::Bank {
-                    row: self.drum.panel_row() as u8,
+                    row: row as u8,
                     bank: note - 82,
                 }]
             }
@@ -312,14 +334,33 @@ impl Controller {
         }
     }
 
-    fn track_button(&mut self, track: u8, note: u8, snapshot: &Snapshot) -> Vec<Action> {
-        match note {
-            50 if self.page == Page::Mixer && track < 4 => vec![Action::MixerChannel {
+    fn track_button(
+        &mut self,
+        track: u8,
+        note: u8,
+        panel: &Panel,
+        snapshot: &Snapshot,
+    ) -> Vec<Action> {
+        match (track, note) {
+            (4, 50) => toggle_effect(panel, "delay.on", Device::Delay),
+            (4, 49) => {
+                let on = panel.value("delay.triplet").unwrap_or(0) != 0;
+                cc_action(101, if on { 0 } else { 127 })
+            }
+            (6, 50) => toggle_effect(panel, "pcf.on", Device::Pcf),
+            (6, 49) => {
+                let on = panel.value("pcf.mode").unwrap_or(0) != 0;
+                cc_action(95, if on { 0 } else { 127 })
+            }
+            (_, 50) if self.page == Page::Mixer && track < 4 => vec![Action::MixerChannel {
                 channel: track,
                 field: 0,
                 value: u8::from(snapshot.mixer.channels[track as usize].enabled == 0),
             }],
-            51 if track < 4 => {
+            (_, 51) if track < 4 => {
+                if self.page == Page::Drums && track < 2 {
+                    return Vec::new();
+                }
                 if track == 2 {
                     self.drum = Drum::Tr808;
                 } else if track == 3 {
@@ -332,22 +373,23 @@ impl Controller {
     }
 
     fn pad(&mut self, note: u8, panel: &Panel) -> Vec<Action> {
+        let row = note / 8;
+        let col = note % 8;
+        // Bottom row: patterns 1..8 of the focused section (Mixer) or selected drum (Drums).
+        if row == 0 {
+            let (device, target_row) = self.pattern_target(panel);
+            let bank = panel.rows[target_row].bank;
+            return vec![Action::DeviceParam {
+                device,
+                ctrl: 1,
+                value: bank * 8 + col,
+            }];
+        }
         if self.page != Page::Drums {
             return Vec::new();
         }
         let device = self.drum.device();
-        let row = note / 8;
-        let col = note % 8;
         match row {
-            // Bottom row: patterns 1..8 of the bank shown on the panel.
-            0 => {
-                let bank = panel.rows[self.drum.panel_row()].bank;
-                vec![Action::DeviceParam {
-                    device,
-                    ctrl: 1,
-                    value: bank * 8 + col,
-                }]
-            }
             // Two middle rows: steps 1..16 of the selected instrument.
             1 | 2 => vec![Action::DrumStep {
                 device,
@@ -371,27 +413,28 @@ impl Controller {
             return self.tempo_step(value, snapshot);
         }
         match (ch, cc) {
-            (0..=7, 7) if self.page == Page::Mixer => {
-                if ch < 4 {
-                    vec![Action::MixerChannel {
-                        channel: ch,
-                        field: 1,
-                        value,
-                    }]
-                } else {
-                    vec![Action::MixerChannel {
-                        channel: ch - 4,
-                        field: 3,
-                        value,
-                    }]
-                }
-            }
-            (0, 14) if self.page == Page::Mixer => vec![Action::MixerGlobal { id: 0, value }],
+            // Faders 1-4 are section levels; the master fader is below.
+            (0..=3, 7) => vec![Action::MixerChannel {
+                channel: ch,
+                field: 1,
+                value,
+            }],
+            // Strips 5-8: Delay feedback/pan, PCF frequency/amount.
+            (4, 7) => cc_action(103, value),
+            (5, 7) => cc_action(102, value),
+            (6, 7) => cc_action(96, value),
+            (7, 7) => cc_action(98, value),
+            (0, 14) => vec![Action::MixerGlobal { id: 0, value }],
             (0, 48..=51) if self.page == Page::Mixer => vec![Action::MixerChannel {
                 channel: cc - 48,
                 field: 2,
                 value,
             }],
+            // Knobs 5-8: Delay steps, PCF pattern, PCF Q and PCF decay.
+            (0, 52) => cc_action(100, value),
+            (0, 53) => cc_action(94, value),
+            (0, 54) => cc_action(97, value),
+            (0, 55) => cc_action(99, value),
             (0, 16..=23) => {
                 let knob = (cc - 16) as usize;
                 self.param_knob(knob, value, panel)
@@ -480,12 +523,27 @@ impl Controller {
 
         // Track strips: notes 48..=52 on channel = track - 1.
         for track in 0..8u8 {
-            let activator = self.page == Page::Mixer
-                && track < 4
-                && snapshot.mixer.channels[track as usize].enabled != 0;
-            let select = track as usize == panel.focus;
+            let activator = match track {
+                0..=3 => {
+                    self.page == Page::Mixer && snapshot.mixer.channels[track as usize].enabled != 0
+                }
+                4 => panel.value("delay.on").unwrap_or(0) != 0,
+                6 => panel.value("pcf.on").unwrap_or(0) != 0,
+                _ => false,
+            };
+            let solo = match track {
+                4 => panel.value("delay.triplet").unwrap_or(0) != 0,
+                6 => panel.value("pcf.mode").unwrap_or(0) != 0,
+                _ => false,
+            };
+            let select = if self.page == Page::Drums {
+                (track == 2 && self.drum == Drum::Tr808) || (track == 3 && self.drum == Drum::Tr909)
+            } else {
+                track as usize == panel.focus
+            };
             for note in 48..=52u8 {
                 let on = match note {
+                    49 => solo,
                     50 => activator,
                     51 => select,
                     _ => false,
@@ -496,42 +554,45 @@ impl Controller {
             out.push(note_msg(track, 66, false));
         }
 
-        match self.page {
-            Page::Mixer => {}
-            Page::Drums => {
-                let row = self.drum.panel_row();
-                let bank = panel.rows[row].bank as usize;
-                let pattern = panel.rows[row].pattern as usize;
-                for col in 0..8usize {
-                    pads[col] = if col == pattern & 7 { 5 } else { 1 };
-                }
-                for step in 0..16usize {
-                    let on = match self.drum {
-                        Drum::Tr808 => panel.steps808[panel.inst808.min(11)][step],
-                        Drum::Tr909 => panel.steps909[panel.inst909.min(11)][step] != 0,
-                    };
-                    let playing = match self.drum {
-                        Drum::Tr808 => panel.playing_step808 == Some(step),
-                        Drum::Tr909 => panel.playing_step909 == Some(step),
-                    };
-                    pads[8 + step] = if playing && on {
-                        3
-                    } else if on {
-                        1
-                    } else {
-                        0
-                    };
-                }
-                let selected = match self.drum {
-                    Drum::Tr808 => panel.inst808,
-                    Drum::Tr909 => panel.inst909,
+        // Pattern selection is available on both pages: bottom pads are patterns 1..8 and
+        // scenes are banks A..D of the focused section (Mixer) or the selected drum (Drums).
+        let (_, pattern_row) = self.pattern_target(panel);
+        let bank = panel.rows[pattern_row].bank as usize;
+        let pattern = panel.rows[pattern_row].pattern as usize;
+        for col in 0..8usize {
+            pads[col] = if col == pattern & 7 {
+                PAD_YELLOW
+            } else {
+                PAD_CYAN
+            };
+        }
+        for i in 0..4usize {
+            buttons[82 + i - 58] = i == bank;
+        }
+        if self.page == Page::Drums {
+            for step in 0..16usize {
+                let on = match self.drum {
+                    Drum::Tr808 => panel.steps808[panel.inst808.min(11)][step],
+                    Drum::Tr909 => panel.steps909[panel.inst909.min(11)][step] != 0,
                 };
-                for i in 0..12usize {
-                    pads[24 + i] = if i == selected { 3 } else { 1 };
-                }
-                for i in 0..4usize {
-                    buttons[82 + i - 58] = i == bank;
-                }
+                let playing = match self.drum {
+                    Drum::Tr808 => panel.playing_step808 == Some(step),
+                    Drum::Tr909 => panel.playing_step909 == Some(step),
+                };
+                pads[8 + step] = if playing && on {
+                    PAD_RED
+                } else if on {
+                    PAD_GREEN
+                } else {
+                    PAD_OFF
+                };
+            }
+            let selected = match self.drum {
+                Drum::Tr808 => panel.inst808,
+                Drum::Tr909 => panel.inst909,
+            };
+            for i in 0..12usize {
+                pads[24 + i] = if i == selected { PAD_YELLOW } else { PAD_BLUE };
             }
         }
 
@@ -542,13 +603,16 @@ impl Controller {
             out.push(note_msg(0, 58 + i as u8, on));
         }
 
-        // Knob rings: track knobs 0..3 show pan on Mixer; device knobs show the selected
-        // section's or instrument's parameters on either page.
+        // Knob rings: track knobs 0..3 show pan on Mixer and 4..7 show the Delay/PCF
+        // parameters on both pages; device knobs show the section or instrument parameters.
         for i in 0..8u8 {
-            let (style, value) = if i < 4 && self.page == Page::Mixer {
-                (1, snapshot.mixer.channels[i as usize].pan)
-            } else {
-                (0, 0)
+            let (style, value) = match i {
+                0..=3 if self.page == Page::Mixer => (1, snapshot.mixer.channels[i as usize].pan),
+                4 => (1, scale_steps(panel.value("delay.steps").unwrap_or(1))),
+                5 => (1, scale_pattern(panel.value("pcf.pattern").unwrap_or(0))),
+                6 => (1, panel.value("pcf.q").unwrap_or(0)),
+                7 => (1, panel.value("pcf.dec").unwrap_or(0)),
+                _ => (0, 0),
             };
             out.push([0xB0, 56 + i, style]);
             out.push([0xB0, 48 + i, value]);
@@ -577,6 +641,27 @@ impl Controller {
         }
         out
     }
+}
+
+fn cc_action(cc: u8, value: u8) -> Vec<Action> {
+    control_change(cc, value).into_iter().collect()
+}
+
+fn toggle_effect(panel: &Panel, id: &str, device: Device) -> Vec<Action> {
+    let on = panel.value(id).unwrap_or(0) != 0;
+    vec![Action::DeviceParam {
+        device,
+        ctrl: 0,
+        value: u8::from(!on),
+    }]
+}
+
+fn scale_steps(steps: u8) -> u8 {
+    ((steps.clamp(1, 32) - 1) as u32 * 127 / 31) as u8
+}
+
+fn scale_pattern(pattern: u8) -> u8 {
+    (pattern.clamp(0, 54) as u32 * 127 / 54) as u8
 }
 
 fn param_value(device: Device, p: &Param, panel: &Panel) -> u8 {
@@ -620,6 +705,8 @@ pub struct Apc40 {
     last_scan: Option<Instant>,
     /// The LED messages last sent; empty until a connection has been initialised.
     leds: Vec<[u8; 3]>,
+    /// Incoming messages before this are the controller's connection-time fader/knob dump.
+    ignore_before: Option<Instant>,
     packets: Vec<Packet>,
     reported_missing: bool,
     reported_error: Option<String>,
@@ -642,6 +729,7 @@ impl Apc40 {
             connected: false,
             last_scan: None,
             leds: Vec::new(),
+            ignore_before: None,
             packets: Vec::new(),
             reported_missing: false,
             reported_error: None,
@@ -672,6 +760,7 @@ impl Apc40 {
         self.output = None;
         self.connected = false;
         self.leds.clear();
+        self.ignore_before = None;
     }
 
     /// Looks for the controller's ports; returns status messages for the status line.
@@ -765,6 +854,7 @@ impl Apc40 {
                 return notes;
             }
             self.connected = true;
+            self.ignore_before = Some(Instant::now() + CONNECT_SETTLE);
             self.leds.clear();
             self.reported_missing = false;
             self.reported_error = None;
@@ -801,6 +891,9 @@ impl Apc40 {
         self.input.drain(&mut self.packets);
         let mut out = Vec::new();
         for p in &self.packets {
+            if self.ignore_before.is_some_and(|t| p.at < t) {
+                continue;
+            }
             out.extend(self.controller.handle_at(p.bytes(), panel, snapshot, p.at));
         }
         out
@@ -893,9 +986,9 @@ mod tests {
         );
         assert_eq!(
             c.handle(&control(4, 7, 77), &panel, &snap),
-            vec![Action::MixerChannel {
-                channel: 0,
-                field: 3,
+            vec![Action::DeviceParam {
+                device: Device::Delay,
+                ctrl: 3,
                 value: 77
             }]
         );
@@ -1052,6 +1145,55 @@ mod tests {
     }
 
     #[test]
+    fn faders_and_pattern_selection_work_on_both_pages() {
+        let mut c = Controller::default();
+        let mut panel = Panel::new();
+        let snap = Snapshot::default();
+        // Mixer page: faders and pattern pads/scenes use the focused section.
+        assert_eq!(
+            c.handle(&control(0, 7, 90), &panel, &snap),
+            vec![Action::MixerChannel {
+                channel: 0,
+                field: 1,
+                value: 90
+            }]
+        );
+        panel.focus = 1;
+        panel.rows[1].bank = 1;
+        assert_eq!(
+            c.handle(&note_on(0, 3), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Tb303_2,
+                ctrl: 1,
+                value: 11
+            }]
+        );
+        assert_eq!(
+            c.handle(&note_on(0, 84), &panel, &snap),
+            vec![Action::Bank { row: 1, bank: 2 }]
+        );
+        // Drums page: the same fader still works; patterns use the selected drum.
+        c.handle(&note_on(0, 88), &panel, &snap);
+        assert_eq!(
+            c.handle(&control(0, 7, 55), &panel, &snap),
+            vec![Action::MixerChannel {
+                channel: 0,
+                field: 1,
+                value: 55
+            }]
+        );
+        panel.rows[2].bank = 0;
+        assert_eq!(
+            c.handle(&note_on(0, 4), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Tr808,
+                ctrl: 1,
+                value: 4
+            }]
+        );
+    }
+
+    #[test]
     fn tempo_knob_and_tap_tempo_set_the_engine_tempo() {
         let mut c = Controller::default();
         let panel = Panel::new();
@@ -1097,6 +1239,110 @@ mod tests {
     }
 
     #[test]
+    fn last_four_strips_control_the_delay_and_pcf() {
+        let mut c = Controller::default();
+        let panel = Panel::new();
+        let snap = Snapshot::default();
+
+        // Faders 5-8: Delay feedback/pan, PCF frequency/amount.
+        assert_eq!(
+            c.handle(&control(5, 7, 80), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Delay,
+                ctrl: 4,
+                value: 80
+            }]
+        );
+        assert_eq!(
+            c.handle(&control(6, 7, 60), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 1,
+                value: 60
+            }]
+        );
+        assert_eq!(
+            c.handle(&control(7, 7, 70), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 3,
+                value: 70
+            }]
+        );
+        // Knobs 5-8: Delay steps, PCF pattern, PCF Q, PCF decay.
+        assert_eq!(
+            c.handle(&control(0, 52, 64), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Delay,
+                ctrl: 1,
+                value: 17
+            }]
+        );
+        assert_eq!(
+            c.handle(&control(0, 53, 100), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 4,
+                value: 54
+            }]
+        );
+        assert_eq!(
+            c.handle(&control(0, 54, 30), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 2,
+                value: 30
+            }]
+        );
+        assert_eq!(
+            c.handle(&control(0, 55, 40), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 5,
+                value: 40
+            }]
+        );
+
+        // Activator and solo buttons 5, and the same pair on strip 7.
+        let delay_on = panel.value("delay.on").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(4, 50), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Delay,
+                ctrl: 0,
+                value: u8::from(!delay_on)
+            }]
+        );
+        let triplet = panel.value("delay.triplet").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(4, 49), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Delay,
+                ctrl: 2,
+                value: u8::from(!triplet)
+            }]
+        );
+        let pcf_on = panel.value("pcf.on").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(6, 50), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 0,
+                value: u8::from(!pcf_on)
+            }]
+        );
+        let mode = panel.value("pcf.mode").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(6, 49), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Pcf,
+                ctrl: 6,
+                value: u8::from(!mode)
+            }]
+        );
+    }
+
+    #[test]
     fn leds_follow_page_state_and_panel_values() {
         let mut c = Controller::default();
         let mut panel = Panel::new();
@@ -1113,17 +1359,26 @@ mod tests {
         assert_eq!(led(&leds, 0x90, 59), Some(0));
 
         c.handle(&note_on(0, 88), &panel, &snap);
+        panel.rows[2].bank = 0;
+        panel.rows[2].pattern = 0;
         panel.inst808 = 3;
         panel.steps808[3][0] = true;
         panel.steps808[3][5] = true;
         let leds = c.leds(&panel, &snap);
         assert_eq!(led(&leds, 0x90, 88), Some(1));
-        // Steps 1 and 6 are lit green, the selected instrument 4 is red.
-        assert_eq!(led(&leds, 0x90, 8), Some(1));
-        assert_eq!(led(&leds, 0x90, 13), Some(1));
-        assert_eq!(led(&leds, 0x90, 9), Some(0));
-        assert_eq!(led(&leds, 0x90, 24 + 3), Some(3));
-        assert_eq!(led(&leds, 0x90, 24), Some(1));
+        // The selected pattern is yellow and the others cyan.
+        assert_eq!(led(&leds, 0x90, 0), Some(PAD_YELLOW));
+        assert_eq!(led(&leds, 0x90, 1), Some(PAD_CYAN));
+        // Steps 1 and 6 are green; the selected instrument 4 is yellow and the others blue.
+        assert_eq!(led(&leds, 0x90, 8), Some(PAD_GREEN));
+        assert_eq!(led(&leds, 0x90, 13), Some(PAD_GREEN));
+        assert_eq!(led(&leds, 0x90, 9), Some(PAD_OFF));
+        assert_eq!(led(&leds, 0x90, 24 + 3), Some(PAD_YELLOW));
+        assert_eq!(led(&leds, 0x90, 24), Some(PAD_BLUE));
+        // A playing, active step is red.
+        panel.playing_step808 = Some(0);
+        let leds = c.leds(&panel, &snap);
+        assert_eq!(led(&leds, 0x90, 8), Some(PAD_RED));
         // Scene 1 lights bank A.
         assert_eq!(led(&leds, 0x90, 82), Some(1));
         assert_eq!(led(&leds, 0x90, 83), Some(0));
@@ -1162,6 +1417,13 @@ mod tests {
 
         struct In {
             ports: Vec<midi_in::Port>,
+            feed: Arc<Mutex<Option<midi_in::Feed>>>,
+        }
+        struct InConn(Arc<Mutex<Option<midi_in::Feed>>>);
+        impl Drop for InConn {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = None;
+            }
         }
         impl InBackend for In {
             fn ports(&mut self) -> Result<Vec<midi_in::Port>, String> {
@@ -1170,19 +1432,22 @@ mod tests {
             fn connect(
                 &mut self,
                 _port: &midi_in::Port,
-                _feed: midi_in::Feed,
+                feed: midi_in::Feed,
             ) -> Result<midi_in::Connection, String> {
-                Ok(Box::new(()))
+                *self.feed.lock().unwrap() = Some(feed);
+                Ok(Box::new(InConn(self.feed.clone())))
             }
         }
 
         let sent = Arc::new(Mutex::new(Vec::new()));
+        let feed = Arc::new(Mutex::new(None));
         let mut apc = Apc40::new(
             Box::new(In {
                 ports: vec![midi_in::Port {
                     id: "in".into(),
                     name: "APC40 mkII".into(),
                 }],
+                feed: feed.clone(),
             }),
             Box::new(Out {
                 ports: vec![orb_player::midi_out::Port {
@@ -1195,6 +1460,12 @@ mod tests {
         );
         apc.set_enabled(true);
         assert!(apc.is_connected());
+        // The fader/knob positions the APC dumps during the mode change are ignored: fader 5
+        // at maximum must not slam channel 1's delay send to maximum.
+        if let Some(f) = feed.lock().unwrap().as_mut() {
+            f.message(&[0xB4, 7, 127]);
+        }
+        assert!(apc.actions(&Panel::new(), &Snapshot::default()).is_empty());
         let first = sent.lock().unwrap().clone();
         assert_eq!(first.first().unwrap(), &MODE_SYSEX.to_vec());
         assert_eq!(first.len(), 1);
