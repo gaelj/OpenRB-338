@@ -297,7 +297,7 @@ impl Controller {
     ) -> Vec<Action> {
         match note {
             0..=39 if ch == 0 => self.pad(note, panel),
-            48..=52 if ch < 8 => self.track_button(ch, note, panel, snapshot),
+            48..=52 | 66 if ch < 8 => self.track_button(ch, note, panel, snapshot),
             58 if ch == 0 && self.page == Page::User => synth_tap(panel, SynthButton::Down),
             59 if ch == 0 && self.page == Page::User => synth_tap(panel, SynthButton::Up),
             58 if ch == 0 => {
@@ -358,13 +358,39 @@ impl Controller {
         snapshot: &Snapshot,
     ) -> Vec<Action> {
         match (track, note) {
-            (4, 50) => toggle_effect(panel, "delay.on", Device::Delay),
-            (4, 49) => {
+            // Channels 1-4: A/B is Dist, S is PCF routing, Record is Comp routing.
+            (0..=3, 66) => vec![Action::MixerChannel {
+                channel: track,
+                field: 4,
+                value: u8::from(snapshot.mixer.channels[track as usize].dist == 0),
+            }],
+            (0..=3, 49) => vec![Action::MixerGlobal {
+                id: 2,
+                value: if snapshot.mixer.pcf_id == track + 1 {
+                    0
+                } else {
+                    track + 1
+                },
+            }],
+            (0..=3, 48) => vec![Action::MixerGlobal {
+                id: 1,
+                value: if snapshot.mixer.comp_id == track + 2 {
+                    0
+                } else {
+                    track + 2
+                },
+            }],
+            // Channels 5-8: channel number toggles Delay, Dist, PCF and Comp.
+            (4, 51) => toggle_effect(panel, "delay.on", Device::Delay),
+            (5, 51) => toggle_effect(panel, "dist.on", Device::Distortion),
+            (6, 51) => toggle_effect(panel, "pcf.on", Device::Pcf),
+            (7, 51) => toggle_effect(panel, "comp.on", Device::Compressor),
+            // A/B on Delay and PCF toggles Triplet and Mode.
+            (4, 66) => {
                 let on = panel.value("delay.triplet").unwrap_or(0) != 0;
                 cc_action(101, if on { 0 } else { 127 })
             }
-            (6, 50) => toggle_effect(panel, "pcf.on", Device::Pcf),
-            (6, 49) => {
+            (6, 66) => {
                 let on = panel.value("pcf.mode").unwrap_or(0) != 0;
                 cc_action(95, if on { 0 } else { 127 })
             }
@@ -560,37 +586,44 @@ impl Controller {
             buttons[(59 - 58) as usize] = self.drum == Drum::Tr909;
         }
 
-        // Track strips: notes 48..=52 on channel = track - 1.
+        // Track strips: notes 48 record, 49 S, 50 activator, 51 track select, 66 A/B.
         for track in 0..8u8 {
             let activator = match track {
                 0..=3 => {
                     self.page == Page::Mixer && snapshot.mixer.channels[track as usize].enabled != 0
                 }
-                4 => panel.value("delay.on").unwrap_or(0) != 0,
-                6 => panel.value("pcf.on").unwrap_or(0) != 0,
                 _ => false,
             };
-            let solo = match track {
+            let s = track < 4 && snapshot.mixer.pcf_id == track + 1;
+            let record = track < 4 && snapshot.mixer.comp_id == track + 2;
+            let ab = match track {
+                0..=3 => snapshot.mixer.channels[track as usize].dist != 0,
                 4 => panel.value("delay.triplet").unwrap_or(0) != 0,
                 6 => panel.value("pcf.mode").unwrap_or(0) != 0,
                 _ => false,
             };
-            let select = if self.page == Page::Drums {
-                (track == 2 && self.drum == Drum::Tr808) || (track == 3 && self.drum == Drum::Tr909)
-            } else {
-                track as usize == panel.focus
+            let select = match track {
+                4 => panel.value("delay.on").unwrap_or(0) != 0,
+                5 => panel.value("dist.on").unwrap_or(0) != 0,
+                6 => panel.value("pcf.on").unwrap_or(0) != 0,
+                7 => panel.value("comp.on").unwrap_or(0) != 0,
+                _ if self.page == Page::Drums => {
+                    (track == 2 && self.drum == Drum::Tr808)
+                        || (track == 3 && self.drum == Drum::Tr909)
+                }
+                _ => track as usize == panel.focus,
             };
             for note in 48..=52u8 {
                 let on = match note {
-                    49 => solo,
+                    48 => record,
+                    49 => s,
                     50 => activator,
                     51 => select,
                     _ => false,
                 };
                 out.push(note_msg(track, note, on));
             }
-            // Crossfader A/B LEDs are not used, but are cleared.
-            out.push(note_msg(track, 66, false));
+            out.push(note_msg(track, 66, ab));
         }
 
         // Pattern selection is available on both pages: bottom pads are patterns 1..8 and
@@ -1419,7 +1452,38 @@ mod tests {
     fn last_four_strips_control_the_delay_and_pcf() {
         let mut c = Controller::default();
         let panel = Panel::new();
-        let snap = Snapshot::default();
+        let mut snap = Snapshot::default();
+
+        // Channels 1-4: A/B = Dist, S = PCF routing, Record = Comp routing.
+        snap.mixer.channels[0].dist = 0;
+        assert_eq!(
+            c.handle(&note_on(0, 66), &panel, &snap),
+            vec![Action::MixerChannel {
+                channel: 0,
+                field: 4,
+                value: 1
+            }]
+        );
+        snap.mixer.pcf_id = 1;
+        assert_eq!(
+            c.handle(&note_on(0, 49), &panel, &snap),
+            vec![Action::MixerGlobal { id: 2, value: 0 }]
+        );
+        snap.mixer.pcf_id = 0;
+        assert_eq!(
+            c.handle(&note_on(0, 49), &panel, &snap),
+            vec![Action::MixerGlobal { id: 2, value: 1 }]
+        );
+        snap.mixer.comp_id = 3;
+        assert_eq!(
+            c.handle(&note_on(1, 48), &panel, &snap),
+            vec![Action::MixerGlobal { id: 1, value: 0 }]
+        );
+        snap.mixer.comp_id = 0;
+        assert_eq!(
+            c.handle(&note_on(1, 48), &panel, &snap),
+            vec![Action::MixerGlobal { id: 1, value: 3 }]
+        );
 
         // Faders 5-8: Delay feedback/pan, PCF frequency/amount.
         assert_eq!(
@@ -1480,10 +1544,11 @@ mod tests {
             }]
         );
 
-        // Activator and solo buttons 5, and the same pair on strip 7.
+        // Channels 5-8: channel number toggles Delay, Dist, PCF and Comp; A/B toggles
+        // Delay Triplet and PCF Mode.
         let delay_on = panel.value("delay.on").unwrap_or(0) != 0;
         assert_eq!(
-            c.handle(&note_on(4, 50), &panel, &snap),
+            c.handle(&note_on(4, 51), &panel, &snap),
             vec![Action::DeviceParam {
                 device: Device::Delay,
                 ctrl: 0,
@@ -1492,16 +1557,25 @@ mod tests {
         );
         let triplet = panel.value("delay.triplet").unwrap_or(0) != 0;
         assert_eq!(
-            c.handle(&note_on(4, 49), &panel, &snap),
+            c.handle(&note_on(4, 66), &panel, &snap),
             vec![Action::DeviceParam {
                 device: Device::Delay,
                 ctrl: 2,
                 value: u8::from(!triplet)
             }]
         );
+        let dist_on = panel.value("dist.on").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(5, 51), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Distortion,
+                ctrl: 0,
+                value: u8::from(!dist_on)
+            }]
+        );
         let pcf_on = panel.value("pcf.on").unwrap_or(0) != 0;
         assert_eq!(
-            c.handle(&note_on(6, 50), &panel, &snap),
+            c.handle(&note_on(6, 51), &panel, &snap),
             vec![Action::DeviceParam {
                 device: Device::Pcf,
                 ctrl: 0,
@@ -1510,11 +1584,20 @@ mod tests {
         );
         let mode = panel.value("pcf.mode").unwrap_or(0) != 0;
         assert_eq!(
-            c.handle(&note_on(6, 49), &panel, &snap),
+            c.handle(&note_on(6, 66), &panel, &snap),
             vec![Action::DeviceParam {
                 device: Device::Pcf,
                 ctrl: 6,
                 value: u8::from(!mode)
+            }]
+        );
+        let comp_on = panel.value("comp.on").unwrap_or(0) != 0;
+        assert_eq!(
+            c.handle(&note_on(7, 51), &panel, &snap),
+            vec![Action::DeviceParam {
+                device: Device::Compressor,
+                ctrl: 0,
+                value: u8::from(!comp_on)
             }]
         );
     }

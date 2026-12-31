@@ -505,10 +505,12 @@ impl App {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Effects, strips 5-8, on every page: fader = Delay feedback, Delay pan, \
-                         PCF frequency, PCF amount; knob = Delay steps, PCF pattern, PCF Q, PCF \
-                         decay; activator 5 = Delay on/off, solo 5 = Delay triplet, activator 7 = \
-                         PCF on/off, solo 7 = PCF mode.",
+                        "Channel buttons 1-4: channel number = focus; A/B = Dist on/off; S = PCF \
+                         routing; Record = Comp routing; Activator = Mix on/off. Effects, strips \
+                         5-8, on every page: fader = Delay feedback, Delay pan, PCF frequency, PCF \
+                         amount; knob = Delay steps, PCF pattern, PCF Q, PCF decay; channel number \
+                         5-8 = Delay/Dist/PCF/Comp on/off; A/B 5 = Delay triplet; A/B 7 = PCF \
+                         mode.",
                     )
                     .color(INK_DIM),
                 );

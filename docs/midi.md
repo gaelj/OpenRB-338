@@ -570,11 +570,14 @@ stored values.
   and the master fader the master level. The bottom pad row always selects patterns 1-8 and
   scene buttons 1-4 choose banks A-D. On Mixer these belong to the focused section; on Drums
   they belong to the selected drum machine.
-- **Effects on strips 5-8, on both pages.** Faders 5-8 set Delay feedback and pan, then PCF
+- **Channel strip buttons 1-4.** Channel number selects/focuses the section. A/B toggles that
+  channel's Dist, S toggles its PCF routing, and Record toggles its Comp routing; the A/B, S and
+  Record LEDs show the states. The Activator remains the channel's Mix on/off.
+- **Effects on strips 5-8, on every page.** Faders 5-8 set Delay feedback and pan, then PCF
   frequency and amount. Track knobs 5-8 set Delay steps, then PCF pattern, Q and decay, with
-  ring feedback. Activator 5 toggles Delay, Solo 5 toggles Delay Triplet, Activator 7 toggles
-  PCF, and Solo 7 toggles the PCF mode; their LEDs show the states. The fader positions are
-  still only read after the connection settling time.
+  ring feedback. Channel numbers 5-8 toggle Delay, Dist, PCF and Comp themselves. A/B on strips
+  5 and 7 toggles Delay Triplet and PCF Mode. The channel-number and A/B LEDs show these
+  states. The fader positions are still only read after the connection settling time.
 - **Mixer.** Track knobs 1-4 set pan with ring feedback. Activator buttons 1-4 toggle sections
   on/off, and Track Select buttons 1-4 choose the focused section. The eight device knobs edit
   the focused section's parameters (for a drum machine, those of its selected instrument) and
